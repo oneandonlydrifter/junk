@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Card Game</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #111;
+    color: #eee;
+    font-family: sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 40px 20px 20px;
+    gap: 24px;
+    min-height: 100vh;
+  }
+
+  /* HP */
+  #hp-number {
+    font-size: 80px;
+    font-weight: bold;
+    line-height: 1;
+  }
+  #hp-number.low      { color: orange; }
+  #hp-number.critical { color: red; }
+
+  #hp-bar-wrap {
+    width: 100%;
+    height: 24px;
+    background: #333;
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  #hp-bar {
+    height: 100%;
+    background: #e33;
+    border-radius: 4px;
+    transition: width 0.4s;
+  }
+
+  /* Effects */
+  #effects-label { color: #888; font-size: 13px; align-self: flex-start; }
+  #effects-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-self: flex-start;
+    min-height: 28px;
+  }
+  .chip {
+    padding: 4px 10px;
+    border-radius: 4px;
+    font-size: 13px;
+    background: #222;
+    border: 1px solid #444;
+  }
+
+  /* Log */
+  #log-box {
+    width: 100%;
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 4px;
+    font-size: 13px;
+    color: #aaa;
+  }
+  .log-line { padding: 3px 6px; background: #1a1a1a; border-left: 2px solid #333; }
+  .log-line .v { font-weight: bold; }
+  .log-line .dmg  { color: #e55; }
+  .log-line .heal { color: #4c4; }
+
+  /* Buttons */
+  #btn-row {
+    display: flex;
+    gap: 10px;
+    width: 100%;
+  }
+  button {
+    flex: 1;
+    padding: 14px;
+    font-size: 15px;
+    background: #222;
+    color: #eee;
+    border: 1px solid #444;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  button:active { background: #333; }
+  #nfc-btn.scanning { border-color: #aaa; color: #fff; }
+
+  /* Modal */
+  #modal {
+    display: none;
+    position: fixed; inset: 0;
+    background: rgba(0,0,0,0.85);
+    flex-direction: column;
+    justify-content: flex-end;
+    padding: 16px;
+    z-index: 10;
+  }
+  #modal.open { display: flex; }
+  #modal-inner {
+    background: #1a1a1a;
+    border: 1px solid #444;
+    border-radius: 6px;
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 80vh;
+    overflow-y: auto;
+  }
+  #modal-inner h3 { font-size: 14px; color: #888; letter-spacing: 0.1em; }
+  .sgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .sbtn {
+    text-align: left;
+    padding: 10px;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .sbtn strong { display: block; font-size: 13px; color: #ddd; }
+  .sbtn span   { color: #777; }
+  #modal-close { margin-top: 4px; color: #666; }
+</style>
+</head>
+<body>
+
+<div id="hp-number">100</div>
+
+<div id="hp-bar-wrap">
+  <div id="hp-bar" style="width:100%"></div>
+</div>
+
+<div id="effects-label">EFFECTS</div>
+<div id="effects-row"><span style="color:#555;font-size:13px">none</span></div>
+
+<div id="log-box"></div>
+
+<div id="btn-row">
+  <button onclick="resetHP()">Reset</button>
+  <button id="nfc-btn" onclick="startNFC()">Tap Card</button>
+  <button onclick="openModal()">Manual</button>
+</div>
+
+<!-- Manual spell picker -->
+<div id="modal">
+  <div id="modal-inner">
+    <h3>PICK A SPELL</h3>
+    <div class="sgrid" id="sgrid"></div>
+    <button id="modal-close" onclick="closeModal()">Cancel</button>
+  </div>
+</div>
+
+<script>
+const MAX_HP = 100;
+let hp = MAX_HP;
+let shield = 0;
+let cursed = false;
+let effects = {};
+let log = [];
+let scanning = false;
+
+const SPELLS = {
+  Fireball:         { name:"Fireball",          emoji:"🔥", type:"damage", damage:10,  effect:{ id:"fire",   label:"🔥 Burning",      type:"fire",   tickDmg:2,   tickEvery:20, dur:60  }, desc:"10 dmg, burn 2/20s" },
+  LightningBolt:    { name:"Lightning Bolt",    emoji:"⚡", type:"damage", damage:20,  effect:{ id:"stun",   label:"⚡ Stunned",       type:"stun",   dur:15 },                            desc:"20 dmg, stun 15s" },
+  HealingPotion:    { name:"Healing Potion",    emoji:"🧪", type:"heal",   heal:20,                                                                                                        desc:"+20 HP" },
+  IceSpike:         { name:"Ice Spike",         emoji:"🧊", type:"damage", damage:12,  effect:{ id:"ice",    label:"🧊 Frozen",        type:"ice",    dur:30 },                            desc:"12 dmg, freeze 30s" },
+  PoisonCloud:      { name:"Poison Cloud",      emoji:"☠️", type:"damage", damage:5,   effect:{ id:"poison", label:"☠️ Poisoned",      type:"poison", tickDmg:3,   tickEvery:15, dur:90  }, desc:"5 dmg, poison 3/15s" },
+  BloodThorn:       { name:"Blood Thorn",       emoji:"🩸", type:"damage", damage:8,   effect:{ id:"bleed",  label:"🩸 Bleeding",      type:"bleed",  tickDmg:4,   tickEvery:10, dur:40  }, desc:"8 dmg, bleed 4/10s" },
+  ArcaneShield:     { name:"Arcane Shield",     emoji:"🛡️", type:"shield", shieldHp:15, effect:{ id:"shield", label:"🛡️ Shielded",    type:"shield", dur:60 },                            desc:"+15 shield (60s)" },
+  CurseOfWeakness:  { name:"Curse of Weakness", emoji:"💀", type:"debuff",             effect:{ id:"curse",  label:"💀 Cursed",        type:"curse",  dur:45 },                            desc:"incoming dmg +25%" },
+  RegenerationAura: { name:"Regen Aura",        emoji:"💚", type:"regen",              effect:{ id:"regen",  label:"💚 Regenerating",  type:"regen",  tickHeal:5,  tickEvery:20, dur:60  }, desc:"regen 5/20s" },
+  ThunderClap:      { name:"Thunder Clap",      emoji:"💥", type:"damage", damage:25,                                                                                                      desc:"25 dmg" },
+  ShadowStrike:     { name:"Shadow Strike",     emoji:"🌑", type:"damage", damage:18,  effect:{ id:"curse",  label:"💀 Cursed",        type:"curse",  dur:30 },                            desc:"18 dmg, curse 30s" },
+  MysticFlame:      { name:"Mystic Flame",      emoji:"🌀", type:"damage", damage:14,  effect:{ id:"fire",   label:"🔥 Burning",       type:"fire",   tickDmg:3,   tickEvery:10, dur:30  }, desc:"14 dmg, burn 3/10s" },
+  ElixirOfLife:     { name:"Elixir of Life",    emoji:"✨", type:"heal",   heal:35,                                                                                                        desc:"+35 HP" },
+  FrostNova:        { name:"Frost Nova",        emoji:"❄️", type:"damage", damage:16,  effect:{ id:"ice",    label:"🧊 Deep Freeze",   type:"ice",    dur:45 },                            desc:"16 dmg, freeze 45s" },
+  VoidPulse:        { name:"Void Pulse",        emoji:"🔮", type:"damage", damage:30,                                                                                                      desc:"30 dmg" },
+};
+
+function updateHP() {
+  const pct = Math.max(0, hp / MAX_HP * 100);
+  const el  = document.getElementById('hp-number');
+  const bar = document.getElementById('hp-bar');
+  el.textContent = Math.max(0, Math.round(hp));
+  bar.style.width = pct + '%';
+  el.className = hp <= 25 ? 'critical' : hp <= 50 ? 'low' : '';
+}
+
+function addLog(name, val, cls) {
+  log.unshift({ name, val, cls });
+  if (log.length > 40) log.pop();
+  document.getElementById('log-box').innerHTML =
+    log.map(e => `<div class="log-line">${e.name} <span class="v ${e.cls}">${e.val}</span></div>`).join('');
+}
+
+function renderEffects() {
+  const el  = document.getElementById('effects-row');
+  const ids = Object.keys(effects);
+  el.innerHTML = ids.length
+    ? ids.map(id => `<span class="chip">${effects[id].data.label} ${Math.ceil(effects[id].remaining)}s</span>`).join('')
+    : '<span style="color:#555;font-size:13px">none</span>';
+}
+
+function applyEffect(fx) {
+  if (effects[fx.id]) {
+    clearInterval(effects[fx.id].countId);
+    clearInterval(effects[fx.id].tickId);
+    clearTimeout(effects[fx.id].endId);
+  }
+  const e = { data: fx, remaining: fx.dur };
+  e.countId = setInterval(() => { e.remaining = Math.max(0, e.remaining - 1); renderEffects(); }, 1000);
+  if (fx.tickDmg || fx.tickHeal) {
+    e.tickId = setInterval(() => {
+      if (fx.tickDmg)  { let d = cursed ? Math.round(fx.tickDmg*1.25) : fx.tickDmg; hp = Math.max(0,hp-d); updateHP(); addLog(fx.label+' tick','−'+d,'dmg'); }
+      if (fx.tickHeal) { hp = Math.min(MAX_HP,hp+fx.tickHeal); updateHP(); addLog(fx.label+' tick','+'+fx.tickHeal,'heal'); }
+    }, fx.tickEvery * 1000);
+  }
+  e.endId = setTimeout(() => {
+    clearInterval(e.countId); clearInterval(e.tickId);
+    if (fx.id==='shield') shield=0;
+    if (fx.id==='curse')  cursed=false;
+    delete effects[fx.id];
+    renderEffects();
+    addLog(fx.label,'expired','');
+  }, fx.dur * 1000);
+  effects[fx.id] = e;
+  if (fx.id==='curse') cursed=true;
+  renderEffects();
+}
+
+function castSpell(key) {
+  const s = SPELLS[key];
+  if (!s) { addLog('"'+key+'"','unknown',''); return; }
+
+  if (s.type==='damage') {
+    let d = cursed ? Math.round(s.damage*1.25) : s.damage;
+    if (shield > 0) {
+      const ab = Math.min(shield, d); d -= ab; shield -= ab;
+      if (shield <= 0) { clearTimeout(effects.shield?.endId); clearInterval(effects.shield?.countId); delete effects.shield; renderEffects(); addLog('Shield','broken',''); }
+    }
+    if (d > 0) { hp = Math.max(0, hp-d); addLog(s.name,'−'+d,'dmg'); }
+    else { addLog(s.name,'blocked',''); }
+    updateHP();
+    if (s.effect) applyEffect(s.effect);
+  }
+  else if (s.type==='heal')   { hp = Math.min(MAX_HP, hp+s.heal); updateHP(); addLog(s.name,'+'+s.heal,'heal'); }
+  else if (s.type==='shield') { shield=s.shieldHp; addLog(s.name,'+'+s.shieldHp+' shield','heal'); if(s.effect) applyEffect(s.effect); }
+  else if (s.type==='debuff') { addLog(s.name,'applied',''); if(s.effect) applyEffect(s.effect); }
+  else if (s.type==='regen')  { addLog(s.name,'active','heal'); if(s.effect) applyEffect(s.effect); }
+
+  closeModal();
+}
+
+async function startNFC() {
+  const btn = document.getElementById('nfc-btn');
+  if (!('NDEFReader' in window)) { addLog('NFC','not supported',''); openModal(); return; }
+  if (scanning) { scanning=false; btn.textContent='Tap Card'; btn.classList.remove('scanning'); return; }
+  try {
+    const ndef = new NDEFReader();
+    await ndef.scan();
+    scanning=true; btn.textContent='Scanning...'; btn.classList.add('scanning');
+    ndef.onreading = ({ message }) => {
+      for (const r of message.records) {
+        if (r.recordType==='text') { castSpell(new TextDecoder(r.encoding||'utf-8').decode(r.data).trim()); break; }
+      }
+    };
+  } catch(e) { scanning=false; btn.textContent='Tap Card'; btn.classList.remove('scanning'); openModal(); }
+}
+
+function resetHP() {
+  hp=MAX_HP; shield=0; cursed=false;
+  Object.values(effects).forEach(e=>{ clearInterval(e.countId); clearInterval(e.tickId); clearTimeout(e.endId); });
+  effects={}; log=[];
+  document.getElementById('log-box').innerHTML='';
+  renderEffects(); updateHP();
+}
+
+function openModal() {
+  document.getElementById('sgrid').innerHTML =
+    Object.entries(SPELLS).map(([k,s])=>
+      `<button class="sbtn" onclick="castSpell('${k}')"><strong>${s.emoji} ${s.name}</strong><span>${s.desc}</span></button>`
+    ).join('');
+  document.getElementById('modal').classList.add('open');
+}
+function closeModal() { document.getElementById('modal').classList.remove('open'); }
+
+updateHP();
+</script>
+</body>
+</html>
